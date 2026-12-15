@@ -35,9 +35,13 @@
   body.dragging #empty .drop { border-color: var(--accent); background: #eef5f0; }
 
   /* ---------- Board side ---------- */
-  #side { min-height: 0; background: var(--panel); border-left: 1px solid var(--line); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  /* Board stays put at the top of the panel; everything else scrolls underneath it */
+  #side { min-height: 0; background: var(--panel); border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  #boardArea { flex: none; padding: 16px 16px 10px; border-bottom: 1px solid var(--line); display: flex; justify-content: center; }
+  #sideInfo { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .chk { margin-left: auto; font-size: 13px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
   #side h2 { margin: 0; font-size: 16px; }
-  .boardwrap { position: relative; width: 100%; max-width: 520px; aspect-ratio: 1; }
+  .boardwrap { position: relative; width: min(100%, 560px, 62vh); aspect-ratio: 1; flex: none; }
   .boardwrap .cg-wrap { width: 100%; height: 100%; }
   .boardwrap.tool cg-board { cursor: crosshair; }
   .palette { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; max-width: 520px; }
@@ -123,16 +127,17 @@
   </section>
   <div id="gutter" title="Drag to resize"></div>
   <aside id="side">
-    <h2>Position</h2>
-    <div id="source"></div>
-    <div id="msg"></div>
+    <div id="boardArea">
+      <div class="boardwrap" id="boardwrap"><div id="board"></div><div id="promo" hidden></div></div>
+    </div>
+    <div id="sideInfo">
     <div id="engine">
       <label class="switch" title="Turn the engine on or off (E)"><input type="checkbox" id="engineOn"><span></span></label>
       <span id="evalScore">Engine</span>
       <span id="evalInfo" class="k"></span>
+      <label class="chk" title="Show the engine's best move as an arrow on the board (A)"><input type="checkbox" id="arrowsOn" checked> Best-move arrow</label>
     </div>
     <div id="pv"></div>
-    <div class="boardwrap" id="boardwrap"><div id="board"></div><div id="promo" hidden></div></div>
     <div class="row">
       <button id="editBtn" title="Set up a position by hand">✎ Edit position</button>
       <button id="flip" title="Flip board">⇅ Flip</button>
@@ -151,6 +156,8 @@
         <button id="start">Start position</button>
       </div>
     </div>
+    <div id="msg"></div>
+    <div id="source"></div>
     <div>
       <label class="small" for="fen">FEN (paste one here to load it)</label>
       <input id="fen" spellcheck="false" autocomplete="off">
@@ -162,11 +169,12 @@
       <strong>Playing moves:</strong> click a move in the text (it underlines on hover). The board shows the position after it,
       following the line from its diagram, including side variations. For exercise solutions it finds the exercise's diagram.<br><br>
       <strong>Moving pieces:</strong> the board only lets you play legal moves. Your moves are added to the line, so you can step back and forward through them.
-      Turn on the <em>Engine</em> switch for Stockfish's evaluation, best line and an arrow for its best move. It runs on your computer, offline.<br><br>
+      Turn on the <em>Engine</em> switch for Stockfish's evaluation, best line and an arrow for its best move (tick or untick <em>Best-move arrow</em>, or press A). It runs on your computer, offline.<br><br>
       <strong>Setting up a position:</strong> press <em>Edit position</em>. Then drag pieces around the board, or drag them off it to remove them.
       Press a piece in the palette to drag it on, or to keep placing it with clicks. Pick <em>Move</em> to go back to moving pieces.
       Right-click and drag to draw arrows, just like on Lichess. Castling rights are worked out from where the kings and rooks stand.
     </p>
+    </div>
   </aside>
 </div>
 
@@ -1015,6 +1023,7 @@ function syncPlay() {
   if (P.mode === "edit") {
     cg.set({ movable: { free: true, color: "both", dests: undefined }, draggable: { deleteOnDropOff: true }, check: false });
     P.game = null;
+    engineIdle();
     engineShow(null, "Editing");
     return;
   }
@@ -1024,6 +1033,7 @@ function syncPlay() {
   P.fen = fen; P.game = g;
   if (!g) {
     cg.set({ movable: { free: false, color: undefined, dests: new Map() }, draggable: { deleteOnDropOff: false }, check: false });
+    engineIdle();
     engineShow(null, "Not a legal position");
     return;
   }
@@ -1035,9 +1045,9 @@ function syncPlay() {
   const color = g.turn() === "w" ? "white" : "black";
   cg.set({ turnColor: color, check: g.inCheck() ? color : false,
     movable: { free: false, color, dests }, draggable: { deleteOnDropOff: false } });
-  if (g.isCheckmate()) engineShow(null, "Checkmate");
-  else if (g.isStalemate()) engineShow(null, "Stalemate");
-  else if (g.isInsufficientMaterial()) engineShow(null, "Draw");
+  if (g.isCheckmate()) { engineIdle(); engineShow(null, "Checkmate"); }
+  else if (g.isStalemate()) { engineIdle(); engineShow(null, "Stalemate"); }
+  else if (g.isInsufficientMaterial()) { engineIdle(); engineShow(null, "Draw"); }
   else analyse(fen);
 }
 
@@ -1119,6 +1129,12 @@ function engineInit() {
   E.worker.postMessage("uci");
 }
 
+// Stop any search without starting another (e.g. the game is over)
+function engineIdle() {
+  if (E.worker && E.searching) { E.pending = "none"; E.worker.postMessage("stop"); }
+  E.cur = null; E.done = null;
+}
+
 function analyse(fen) {
   if (!E.on) return;
   if (!E.worker) engineInit();
@@ -1139,7 +1155,8 @@ function engineLine(line) {
   if (line === "readyok") { E.ready = true; engineShow(null, "Thinking…"); if (E.pending) { const f = E.pending; E.pending = null; analyse(f); } return; }
   if (line.startsWith("bestmove")) {
     E.searching = false;
-    if (E.pending) { const f = E.pending; E.pending = null; analyse(f); }
+    if (E.pending === "none") E.pending = null;
+    else if (E.pending) { const f = E.pending; E.pending = null; analyse(f); }
     else E.done = E.cur;
     return;
   }
@@ -1162,9 +1179,23 @@ function engineLine(line) {
     }
   } catch (e) {}
   engineShow(score, "depth " + depth, sans.join(" "));
-  const best = pv[0];
-  if (best) cg.setAutoShapes([{ orig: best.slice(0, 2), dest: best.slice(2, 4), brush: "paleBlue" }]);
+  E.best = pv[0] || null;
+  drawBestArrow();
 }
+
+// Best-move arrow, on or off (remembered between visits)
+let showArrows = true;
+try { showArrows = localStorage.getItem("cbr.arrows") !== "off"; } catch (e) {}
+$("arrowsOn").checked = showArrows;
+function drawBestArrow() {
+  const b = E.best;
+  cg.setAutoShapes(E.on && showArrows && b ? [{ orig: b.slice(0, 2), dest: b.slice(2, 4), brush: "paleBlue" }] : []);
+}
+$("arrowsOn").onchange = (e) => {
+  showArrows = e.target.checked;
+  try { localStorage.setItem("cbr.arrows", showArrows ? "on" : "off"); } catch (err) {}
+  drawBestArrow();
+};
 
 function engineShow(score, info, pv) {
   $("engine").classList.toggle("on", E.on);
@@ -1172,7 +1203,7 @@ function engineShow(score, info, pv) {
   $("evalScore").textContent = score || "…";
   $("evalInfo").textContent = info || "";
   $("pv").textContent = pv || "";
-  if (!score) cg.setAutoShapes([]);
+  if (!score) { E.best = null; drawBestArrow(); }
 }
 
 $("engineOn").onchange = (e) => {
@@ -1184,6 +1215,7 @@ $("engineOn").onchange = (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey) return;
   if (e.key === "e" || e.key === "E") { $("engineOn").checked = !$("engineOn").checked; $("engineOn").onchange({ target: $("engineOn") }); }
+  if (e.key === "a" || e.key === "A") { $("arrowsOn").checked = !$("arrowsOn").checked; $("arrowsOn").onchange({ target: $("arrowsOn") }); }
 });
 
 function loadFen(fen) {
