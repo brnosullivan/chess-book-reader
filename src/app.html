@@ -1,0 +1,1315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess Book Reader</title>
+<meta name="claude:search" content="A chess book reader: open a chess book PDF on the left and click any diagram to load the position onto a Lichess-style board on the right. Click moves in the text to play through the lines, step back and forward, and analyse with a built-in Stockfish engine or on Lichess. Works like an interactive companion for studying chess books.">
+<style>
+  :root {
+    --bg: #f4f1ea; --panel: #ffffff; --ink: #222; --muted: #6b6b6b; --line: #d9d4c7;
+    --light: #f0d9b5; --dark: #b58863; --accent: #2f6f4e; --sel: #ffd54a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  #app { overflow: hidden; display: grid; grid-template-columns: 1fr 6px var(--side, 420px); height: 100vh; }
+  #gutter { cursor: col-resize; background: var(--line); }
+  #gutter:hover { background: #bfb8a6; }
+
+  /* ---------- Book side ---------- */
+  #book { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .toolbar .title { font-weight: 600; margin-right: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }
+  button, .btn { font: inherit; padding: 6px 12px; border: 1px solid var(--line); background: #fff; border-radius: 6px; cursor: pointer; }
+  button:hover, .btn:hover { background: #f7f5f0; }
+  a.btn.primary { display: block; text-align: center; text-decoration: none; }
+  .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .primary:hover { background: #255a3f; }
+  input[type=number] { width: 4.5em; font: inherit; padding: 5px; border: 1px solid var(--line); border-radius: 6px; }
+  #pages { flex: 1; overflow: auto; padding: 16px; position: relative; }
+  .page { position: relative; margin: 0 auto 16px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  .page canvas { display: block; width: 100%; height: 100%; }
+  .page .num { position: absolute; right: -2.2em; top: 0; font-size: 12px; color: var(--muted); }
+  #empty { margin: 12vh auto; max-width: 30em; text-align: center; color: var(--muted); line-height: 1.5; }
+  #empty .drop { margin-top: 16px; padding: 32px; border: 2px dashed var(--line); border-radius: 12px; }
+  body.dragging #empty .drop { border-color: var(--accent); background: #eef5f0; }
+
+  /* ---------- Board side ---------- */
+  #side { min-height: 0; background: var(--panel); border-left: 1px solid var(--line); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  #side h2 { margin: 0; font-size: 16px; }
+  .boardwrap { position: relative; width: 100%; max-width: 520px; aspect-ratio: 1; }
+  .boardwrap .cg-wrap { width: 100%; height: 100%; }
+  .boardwrap.tool cg-board { cursor: crosshair; }
+  .palette { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; max-width: 520px; }
+  .palette button { position: relative; padding: 0; aspect-ratio: 1; background: #f3efe6; display: flex; align-items: center; justify-content: center; }
+  .palette button.on { background: var(--sel); border-color: #c9a400; }
+  .palette button.tool { font-size: 12px; aspect-ratio: auto; }
+  .palette .cg-wrap { position: absolute; inset: 3px; pointer-events: none; }
+  .palette .cg-wrap piece { width: 100%; height: 100%; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; }
+  .seg button.on { background: var(--ink); color: #fff; }
+  label.small { font-size: 13px; color: var(--muted); }
+  #fen { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+  #fen.bad { border-color: #c0392b; background: #fdeeee; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.45; }
+  #analyse { font-size: 16px; padding: 10px 16px; }
+  #errbar { background: #fdecea; color: #8a1c12; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid #f3b8b0; }
+  #status.err { color: #a02010; font-weight: 600; }
+  .page .diag { position: absolute; cursor: pointer; border-radius: 3px; outline: 2px solid transparent; transition: outline-color .1s, background .1s; }
+  .page .diag:hover { outline-color: rgba(47,111,78,.85); background: rgba(47,111,78,.08); }
+  .page .mv { position: absolute; cursor: pointer; border-radius: 2px; }
+  .page .mv:hover { background: rgba(47,111,78,.18); box-shadow: 0 1px 0 rgba(47,111,78,.9); }
+  .page .mv.active { background: rgba(255,213,74,.45); }
+  #lineView { margin-top: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.7; }
+  #lineView .steps { display: flex; gap: 4px; margin-bottom: 4px; }
+  #lineView .step { padding: 2px 10px; font-size: 13px; }
+  #lineView .lm { cursor: pointer; padding: 1px 3px; border-radius: 3px; white-space: nowrap; }
+  #lineView .lm:hover { background: #e8e2d4; }
+  #lineView .lm.on { background: var(--sel); }
+  .page .diag.active { outline-color: #e0a800; background: rgba(255,213,74,.15); }
+  #source { font-size: 13px; line-height: 1.4; padding: 8px 10px; background: #f6f3ec; border-radius: 6px; }
+  #source:empty { display: none; }
+  #source .k { color: var(--muted); }
+  #recent { list-style: none; padding: 0; margin: 0; font-size: 13px; max-height: 12em; overflow: auto; }
+  #recent li { padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+  #recent li:hover { background: #f3efe6; }
+  #recentWrap:has(#recent:empty) { display: none; }
+  #engine { display: flex; align-items: center; gap: 10px; min-height: 28px; }
+  #evalScore { font-size: 20px; font-weight: 700; min-width: 3.5em; font-variant-numeric: tabular-nums; }
+  #engine:not(.on) #evalScore { font-size: 14px; font-weight: 500; color: var(--muted); }
+  #evalInfo { font-size: 12px; color: var(--muted); }
+  #pv { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; color: #333; height: 2.8em; overflow: hidden; line-height: 1.4; }
+  #pv:empty { display: none; }
+  .switch { position: relative; width: 38px; height: 22px; display: inline-block; flex: none; }
+  .switch input { display: none; }
+  .switch span { position: absolute; inset: 0; background: #c9c3b5; border-radius: 22px; cursor: pointer; transition: background .15s; }
+  .switch span::before { content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: transform .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::before { transform: translateX(16px); }
+  #editBtn.on { background: var(--sel); border-color: #c9a400; }
+  #editTools { padding: 10px; border: 1px dashed #c9a400; border-radius: 8px; background: #fffbea; }
+  #promo { position: absolute; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; gap: 6px; z-index: 5; }
+  #promo[hidden] { display: none; }
+  #promo button { width: 18%; aspect-ratio: 1; position: relative; background: #fff; }
+  #promo .cg-wrap { position: absolute; inset: 4px; pointer-events: none; }
+  #promo .cg-wrap piece { width: 100%; height: 100%; }
+  #msg { font-size: 13px; min-height: 1.2em; color: #a04000; }
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="book">
+    <div class="toolbar">
+      <span class="title" id="bookTitle">Chess Book Reader</span>
+      <label class="btn">Open PDF…<input id="file" type="file" accept="application/pdf,.pdf" hidden></label>
+      <button id="prev" title="Previous page">◀</button>
+      <input id="pageNum" type="number" min="1" value="1" title="Go to page">
+      <span id="pageCount" class="small">/ –</span>
+      <button id="next" title="Next page">▶</button>
+      <button id="zoomOut" title="Zoom out">−</button>
+      <span id="zoomLbl">100%</span>
+      <button id="zoomIn" title="Zoom in">+</button>
+    </div>
+    <div id="errbar" hidden></div>
+    <div id="pages">
+      <div id="empty">
+        <p><strong>Open a chess book PDF</strong> to start reading.</p>
+        <div class="drop">Drop a PDF here, or use <em>Open PDF…</em> above.</div>
+        <p id="status" class="hint">Your book stays on your computer. Nothing is uploaded.</p>
+      </div>
+    </div>
+  </section>
+  <div id="gutter" title="Drag to resize"></div>
+  <aside id="side">
+    <h2>Position</h2>
+    <div id="source"></div>
+    <div id="msg"></div>
+    <div id="engine">
+      <label class="switch" title="Turn the engine on or off (E)"><input type="checkbox" id="engineOn"><span></span></label>
+      <span id="evalScore">Engine</span>
+      <span id="evalInfo" class="k"></span>
+    </div>
+    <div id="pv"></div>
+    <div class="boardwrap" id="boardwrap"><div id="board"></div><div id="promo" hidden></div></div>
+    <div class="row">
+      <button id="editBtn" title="Set up a position by hand">✎ Edit position</button>
+      <button id="flip" title="Flip board">⇅ Flip</button>
+      <button id="copyFen">Copy FEN</button>
+    </div>
+    <div id="editTools" hidden>
+      <div class="palette" id="palette"></div>
+      <div class="row" style="margin-top:8px">
+        <span class="seg" id="stm">
+          <button data-c="w" class="on">White to move</button>
+          <button data-c="b">Black to move</button>
+        </span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="clear">Clear</button>
+        <button id="start">Start position</button>
+      </div>
+    </div>
+    <div>
+      <label class="small" for="fen">FEN (paste one here to load it)</label>
+      <input id="fen" spellcheck="false" autocomplete="off">
+    </div>
+    <a id="analyse" class="btn primary" href="https://lichess.org/analysis" target="_blank" rel="noopener">Analyse on Lichess ↗</a>
+    <div id="recentWrap"><h2 style="font-size:14px;margin:4px 0">Positions this session</h2><ul id="recent"></ul></div>
+    <p class="hint">
+      <strong>Loading a diagram:</strong> click any diagram in the book. Diagrams light up green when you hover over them.<br><br>
+      <strong>Playing moves:</strong> click a move in the text (it underlines on hover). The board shows the position after it,
+      following the line from its diagram, including side variations. For exercise solutions it finds the exercise's diagram.<br><br>
+      <strong>Moving pieces:</strong> the board only lets you play legal moves. Your moves are added to the line, so you can step back and forward through them.
+      Turn on the <em>Engine</em> switch for Stockfish's evaluation, best line and an arrow for its best move. It runs on your computer, offline.<br><br>
+      <strong>Setting up a position:</strong> press <em>Edit position</em>. Then drag pieces around the board, or drag them off it to remove them.
+      Press a piece in the palette to drag it on, or to keep placing it with clicks. Pick <em>Move</em> to go back to moving pieces.
+      Right-click and drag to draw arrows, just like on Lichess. Castling rights are worked out from where the kings and rooks stand.
+    </p>
+  </aside>
+</div>
+
+<style>/*CGCSS*/</style>
+<script>
+window.__errors = [];
+window.addEventListener("error", function (e) {
+  var m = (e && e.message) || String(e);
+  window.__errors.push(m);
+  var b = document.getElementById("errbar");
+  if (b) { b.hidden = false; b.textContent = "Something went wrong: " + m + "  (please tell Claude what this says)"; }
+});
+window.addEventListener("unhandledrejection", function (e) {
+  var r = e && e.reason, m = (r && (r.message || r.name)) || String(r);
+  window.__errors.push(m);
+  var b = document.getElementById("errbar");
+  if (b) { b.hidden = false; b.textContent = "Something went wrong: " + m + "  (please tell Claude what this says)"; }
+});
+</script>
+<script>/*PDFJS*/</script>
+<script>/*CGJS*/</script>
+<script>/*CHESSJS*/</script>
+<script type="text/plain" id="sfWasm">/*SFWASM*/</script>
+<script type="text/plain" id="sfJs">/*SFJS*/</script>
+<script type="text/plain" id="pdfWorkerSrc">/*PDFWORKER*/</script>
+<script>
+"use strict";
+/* ================= PDF reader ================= */
+// The PDF worker is embedded in this file. Start it ourselves and hand pdf.js the port: pages opened
+// from disk have a "null" origin, and pdf.js's own loader can't start a worker from there.
+const workerUrl = URL.createObjectURL(new Blob([document.getElementById("pdfWorkerSrc").textContent], { type: "text/javascript" }));
+pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+try { pdfjsLib.GlobalWorkerOptions.workerPort = new Worker(workerUrl); }
+catch (err) { console.warn("Background PDF worker unavailable, using the main page instead.", err); }
+
+const R = {
+  doc: null, scale: 1.4, pageEls: [], rendered: new Map(), observer: null,
+};
+const $ = (id) => document.getElementById(id);
+const pagesEl = $("pages");
+
+function setStatus(text, isError) {
+  const st = $("status");
+  if (st) { st.textContent = text; st.classList.toggle("err", !!isError); }
+  if (isError) { const b = $("errbar"); b.hidden = false; b.textContent = text; }
+}
+
+// If the background PDF worker can't start (some browsers restrict it for local files),
+// run pdf.js's worker code on the main page instead.
+let workerFallback = false;
+function useMainThreadWorker() {
+  if (workerFallback) return;
+  workerFallback = true;
+  pdfjsLib.GlobalWorkerOptions.workerPort = null;
+  const s = document.createElement("script");
+  s.textContent = document.getElementById("pdfWorkerSrc").textContent;
+  document.head.appendChild(s);
+}
+
+function loadPdfData(data) {
+  const task = pdfjsLib.getDocument({ data: data.slice(0), isEvalSupported: false });
+  task.onPassword = (cb, reason) => {
+    const pw = window.prompt(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD
+      ? "That password didn't work. Try again:" : "This PDF is password-protected. Enter its password:");
+    if (pw === null) task.destroy(); else cb(pw);
+  };
+  return task.promise;
+}
+
+async function openPdf(file) {
+  $("errbar").hidden = true;
+  setStatus("Opening " + file.name + "…");
+  let data;
+  try { data = new Uint8Array(await file.arrayBuffer()); }
+  catch (err) { setStatus("Couldn't read that file from your computer (" + (err && err.message || err) + ").", true); return; }
+  if (R.doc) { try { R.doc.destroy(); } catch (e) {} R.doc = null; }
+  let doc = null;
+  try {
+    doc = await loadPdfData(data);
+  } catch (err) {
+    if (err && err.name === "PasswordException") { setStatus("The PDF needs a password, so it wasn't opened.", true); return; }
+    console.warn("PDF open failed, retrying without a background worker:", err);
+    try { useMainThreadWorker(); doc = await loadPdfData(data); }
+    catch (err2) {
+      setStatus("Couldn't open " + file.name + ": " + (err2 && (err2.message || err2.name) || err2), true);
+      console.error(err2);
+      return;
+    }
+  }
+  R.doc = doc;
+  R.fileName = file.name;
+  R.bookTitle = file.name.replace(/\.pdf$/i, "");
+  try { const meta = await doc.getMetadata(); const t = meta && meta.info && meta.info.Title; if (t && t.trim().length > 3) R.bookTitle = t.trim(); } catch (e) {}
+  D.cache.clear(); M.flow.clear(); M.text.clear(); M.activeTok = null; D.current = null;
+  $("bookTitle").textContent = file.name.replace(/\.pdf$/i, "");
+  document.title = $("bookTitle").textContent + " · Chess Book Reader";
+  $("pageCount").textContent = "/ " + R.doc.numPages;
+  $("pageNum").max = R.doc.numPages;
+  await layoutPages();
+}
+
+async function layoutPages(keepPage) {
+  const doc = R.doc; if (!doc) return;
+  const target = keepPage || 1;
+  if (R.observer) R.observer.disconnect();
+  R.rendered.forEach((t) => t && t.cancel && t.cancel());
+  R.rendered.clear();
+  pagesEl.innerHTML = "";
+  R.pageEls = [];
+  const first = await doc.getPage(1);
+  R.pageSize = first.view;
+  const base = first.getViewport({ scale: R.scale });
+  for (let i = 1; i <= doc.numPages; i++) {
+    const div = document.createElement("div");
+    div.className = "page";
+    div.dataset.page = i;
+    div.style.width = base.width + "px";
+    div.style.height = base.height + "px";
+    div.innerHTML = '<span class="num">' + i + "</span>";
+    pagesEl.appendChild(div);
+    R.pageEls.push(div);
+  }
+  R.observer = new IntersectionObserver(onVisible, { root: pagesEl, rootMargin: "800px 0px" });
+  R.pageEls.forEach((el) => R.observer.observe(el));
+  $("zoomLbl").textContent = Math.round(R.scale / 1.4 * 100) + "%";
+  goToPage(target, true);
+}
+
+function onVisible(entries) {
+  for (const e of entries) {
+    const n = +e.target.dataset.page;
+    if (e.isIntersecting && !R.rendered.has(n)) renderPage(n);
+  }
+}
+
+async function renderPage(n) {
+  R.rendered.set(n, null);
+  const page = await R.doc.getPage(n);
+  const vp = page.getViewport({ scale: R.scale });
+  const el = R.pageEls[n - 1];
+  el.style.width = vp.width + "px"; el.style.height = vp.height + "px";
+  const dpr = window.devicePixelRatio || 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.floor(vp.width * dpr); canvas.height = Math.floor(vp.height * dpr);
+  const task = page.render({ canvasContext: canvas.getContext("2d"), viewport: vp,
+    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
+  R.rendered.set(n, task);
+  try { await task.promise; el.prepend(canvas); addDiagramOverlays(n, page, vp, el).then(() => addMoveOverlays(n, vp, el)); }
+  catch (err) { if (err && err.name !== "RenderingCancelledException") console.error(err); }
+}
+
+function currentPage() {
+  const top = pagesEl.scrollTop + 40;
+  for (const el of R.pageEls) if (el.offsetTop + el.offsetHeight > top) return +el.dataset.page;
+  return 1;
+}
+function goToPage(n, instant) {
+  if (!R.pageEls.length) return;
+  n = Math.max(1, Math.min(R.pageEls.length, n | 0));
+  pagesEl.scrollTo({ top: R.pageEls[n - 1].offsetTop - 16, behavior: instant ? "auto" : "smooth" });
+  $("pageNum").value = n;
+}
+pagesEl.addEventListener("scroll", () => { if (R.doc) $("pageNum").value = currentPage(); });
+$("prev").onclick = () => goToPage(currentPage() - 1);
+$("next").onclick = () => goToPage(currentPage() + 1);
+$("pageNum").onchange = (e) => goToPage(+e.target.value);
+function zoom(f) { if (!R.doc) return; const p = currentPage(); R.scale = Math.max(0.5, Math.min(4, R.scale * f)); layoutPages(p); }
+$("zoomIn").onclick = () => zoom(1.2);
+$("zoomOut").onclick = () => zoom(1 / 1.2);
+$("file").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) openPdf(f); };
+document.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+document.addEventListener("drop", (e) => {
+  e.preventDefault(); document.body.classList.remove("dragging");
+  const f = [...e.dataTransfer.files].find((f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name));
+  if (f) openPdf(f);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  // Arrow keys step through the current line of moves; PageUp/PageDown turn pages
+  const line = typeof L !== "undefined" && L.moves.length;
+  if (e.key === "ArrowRight" && line) { stepTo(L.idx + 1); e.preventDefault(); return; }
+  if (e.key === "ArrowLeft" && line) { stepTo(L.idx - 1); e.preventDefault(); return; }
+  if (e.key === "ArrowUp" && line) { stepTo(-1); e.preventDefault(); return; }
+  if (e.key === "ArrowDown" && line) { stepTo(L.moves.length - 1); e.preventDefault(); return; }
+  if (e.key === "PageDown" || e.key === "ArrowRight") { goToPage(currentPage() + 1); e.preventDefault(); }
+  if (e.key === "PageUp" || e.key === "ArrowLeft") { goToPage(currentPage() - 1); e.preventDefault(); }
+});
+
+/* Resizable side panel */
+(function () {
+  const app = $("app"); let drag = false;
+  $("gutter").addEventListener("mousedown", () => { drag = true; document.body.style.cursor = "col-resize"; });
+  window.addEventListener("mouseup", () => { drag = false; document.body.style.cursor = ""; });
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    const w = Math.max(300, Math.min(window.innerWidth - 300, window.innerWidth - e.clientX));
+    app.style.setProperty("--side", w + "px");
+  });
+})();
+
+/* ================= Diagram reading =================
+   Many digital chess books typeset diagrams as text in a chess font: 8 lines of 8 characters.
+   FONT_MAPS describes how a font's characters map to pieces. Add more maps here for other publishers. */
+// Each map lists, for every character of the font, the piece it draws ("" = empty square)
+// and the colour of square it belongs on ("l" light / "d" dark).
+function fontMap(name, spec, extra) {
+  const chars = {};
+  for (const [sq, table] of [["l", spec.light], ["d", spec.dark]])
+    for (const [ch, piece] of Object.entries(table)) chars[ch] = { piece, sq };
+  return Object.assign({ name, chars }, extra);
+}
+const FONT_MAPS = [
+  // New In Chess books. White: I pawn, N knight, B bishop, R rook, Q queen, K king; Black: J S L T D M.
+  // Upper case = on a light square, lower case = on a dark square.
+  fontMap("New In Chess", {
+    light: { ".": "", I: "P", N: "N", B: "B", R: "R", Q: "Q", K: "K", J: "p", S: "n", L: "b", T: "r", D: "q", M: "k" },
+    dark:  { "_": "", i: "P", n: "N", b: "B", r: "R", q: "Q", k: "K", j: "p", s: "n", l: "b", t: "r", d: "q", m: "k" },
+  }, {
+    // Side-to-move marker left of the diagram: Wingdings "n" is a filled square (Black to move)
+    marker: "text", blackMarker: /^[n■▪]$/,
+  }),
+  // LaTeX "skak" / chess fonts (e.g. László Polgár's "Chess: 5334 Problems"). Upper case = White, lower case = Black.
+  fontMap("TeX skak", {
+    light: { "0": "", P: "P", N: "N", B: "B", R: "R", Q: "Q", K: "K", p: "p", n: "n", b: "b", r: "r", q: "q", k: "k" },
+    dark:  { "Z": "", O: "P", M: "N", A: "B", S: "R", L: "Q", J: "K", o: "p", m: "n", a: "b", s: "r", l: "q", j: "k" },
+  }, {
+    // Side to move: a small square drawn beside the bottom-right corner (outline = White, filled = Black)
+    marker: "shape",
+  }),
+];
+
+const D = { cache: new Map(), active: null, recent: [] };
+
+function decodeRow(str, rowIndex, map) {
+  if (str.length !== 8) return null;
+  const out = [];
+  for (let f = 0; f < 8; f++) {
+    const c = map.chars[str[f]];
+    if (!c) return null;
+    const light = (rowIndex + f) % 2 === 0; // a8 is a light square
+    if ((c.sq === "l") !== light) return null;
+    out.push(c.piece || null);
+  }
+  return out;
+}
+
+function rowsToFenBoard(rows) {
+  return rows.map((r) => {
+    let s = "", e = 0;
+    for (const p of r) { if (!p) e++; else { if (e) s += e; e = 0; s += p; } }
+    return s + (e ? e : "");
+  }).join("/");
+}
+
+// Find every diagram on a page. Returns records in PDF coordinates (origin bottom-left).
+function findDiagrams(items, pageView, shapes) {
+  const H = pageView[3];
+  const pts = items.map((it, idx) => ({
+    idx, str: it.str, x: it.transform[4], y: it.transform[5], size: Math.hypot(it.transform[2], it.transform[3]) || it.height || 10, w: it.width,
+  })).filter((p) => p.str !== undefined);
+  // Candidate rows: exactly 8 non-space characters
+  const cands = pts.filter((p) => p.str.length === 8 && !/\s/.test(p.str));
+  // De-duplicate (some books draw the same row twice in two layers)
+  const seen = new Set(), rows = [];
+  for (const c of cands) {
+    const k = c.str + "@" + Math.round(c.x) + "," + Math.round(c.y);
+    if (!seen.has(k)) { seen.add(k); rows.push(c); }
+  }
+  const found = [];
+  const used = new Set();
+  for (const map of FONT_MAPS) {
+    const byTop = rows.slice().sort((a, b) => b.y - a.y || a.x - b.x);
+    for (const top of byTop) {
+      if (used.has(top) || !decodeRow(top.str, 0, map)) continue;
+      // Collect the 7 rows below at the same x, evenly spaced
+      const col = byTop.filter((r) => !used.has(r) && Math.abs(r.x - top.x) < 1.5 && r.y <= top.y && top.y - r.y < top.size * 9);
+      const chain = [top];
+      let step = null;
+      for (const r of col) {
+        if (r === top) continue;
+        const gap = chain[chain.length - 1].y - r.y;
+        if (gap < top.size * 0.6) continue;
+        if (step === null) { if (gap > top.size * 1.5) break; step = gap; }
+        else if (Math.abs(gap - step) > 1.5) break;
+        chain.push(r);
+        if (chain.length === 8) break;
+      }
+      if (chain.length !== 8) continue;
+      const decoded = chain.map((r, i) => decodeRow(r.str, i, map));
+      if (decoded.some((d) => !d)) continue;
+      chain.forEach((r) => used.add(r));
+      const size = top.size, width = top.w || size * 8;
+      const x0 = top.x, x1 = top.x + width;
+      const yTop = top.y + size * 0.85, yBot = chain[7].y - size * 0.2;
+      // Every item at a row position belongs to the diagram (some books draw each row twice)
+      const itemIdx = pts.filter((p) => p.str.length === 8 && chain.some((c) => Math.abs(c.x - p.x) < 1.5 && Math.abs(c.y - p.y) < 1)).map((p) => p.idx);
+      found.push({ map, board: rowsToFenBoard(decoded), rect: [x0, yBot, x1, yTop], size, H, firstIdx: Math.min(...itemIdx), itemIdx });
+    }
+  }
+  // Context around each diagram: side-to-move marker, exercise number, caption and heading lines
+  for (const d of found) {
+    const [x0, yBot, x1, yTop] = d.rect;
+    const s = d.size;
+    const overlapsX = (p) => p.x < x1 + 4 && p.x + (p.w || 0) > x0 - 4;
+    // Marker: a short item just left of the board, within its height
+    d.turn = "w"; d.turnKnown = false;
+    if (d.map.marker === "text") {
+      const marker = pts.find((p) => p.x < x0 && p.x > x0 - s * 3 && p.y >= yBot - 2 && p.y <= yTop && p.str.length <= 1 && p.str.trim() === p.str && (p.w || 0) < s * 1.5);
+      if (marker) { d.turn = d.map.blackMarker.test(marker.str.trim()) ? "b" : "w"; d.turnKnown = true; }
+    } else if (d.map.marker === "shape" && shapes) {
+      // skak draws a small square plus an arrow beside the board: arrow up = White to move, arrow down = Black
+      const near = shapes.filter((sh) => {
+        const cx = (sh.x0 + sh.x1) / 2, cy = (sh.y0 + sh.y1) / 2, w = sh.x1 - sh.x0;
+        return w < 12 && cx > x1 - 2 && cx < x1 + s * 2 && cy > yBot - s && cy < yTop + s;
+      });
+      const head = near.find((sh) => sh.filled && sh.x1 - sh.x0 < 5 && sh.y1 - sh.y0 < 5);
+      const stem = head && near.find((sh) => sh !== head && sh.x0 <= head.x1 && sh.x1 >= head.x0 && sh.y1 - sh.y0 > 8);
+      const box = near.find((sh) => sh.filled && Math.abs((sh.x1 - sh.x0) - (sh.y1 - sh.y0)) < 1.5 && sh.x1 - sh.x0 >= 5);
+      if (head && stem) { d.turn = (head.y0 + head.y1) / 2 > (stem.y0 + stem.y1) / 2 ? "w" : "b"; d.turnKnown = true; }
+      else if (box) { d.turn = "b"; d.turnKnown = true; }
+    }
+    // Exercise number: digits just above the board
+    const num = pts.find((p) => /^\d{1,4}$/.test(p.str.trim()) && p.y > yTop - 2 && p.y < yTop + s * 1.6 && p.x >= x0 - s * 2 && p.x < x1);
+    d.exercise = num ? +num.str.trim() : null;
+    // Caption / hint: text just below the board
+    const below = pts.filter((p) => p.str.trim() && !/^[a-h1-8]$/.test(p.str.trim()) && p.size < s * 0.75 && p.y < yBot && p.y > yBot - s * 1.6 && overlapsX(p) && !found.some((o) => o !== d && p.y <= o.rect[3] && p.y >= o.rect[1] && p.x >= o.rect[0] && p.x <= o.rect[2]));
+    d.caption = below.map((p) => p.str.trim()).join(" ").trim() || null;
+    // Heading (players / event) above narrative diagrams without an exercise number
+    if (!d.exercise) {
+      const above = pts.filter((p) => p.str.trim() && p.y > yTop && p.y < yTop + s * 5 && p.y < H - 40 && overlapsX(p));
+      const lines = new Map();
+      for (const p of above.sort((a, b) => b.y - a.y || a.x - b.x)) {
+        const k = Math.round(p.y);
+        lines.set(k, ((lines.get(k) || "") + " " + p.str).replace(/\s+/g, " ").trim());
+      }
+      d.heading = [...lines.values()].filter(Boolean);
+      // Keep it only when it looks like a game heading (ratings / years), not a paragraph of text
+      if (!d.heading.some((l) => /\b(1[0-9]|20)\d\d\b/.test(l)) || d.heading.some((l) => l.length > 60)) d.heading = [];
+    } else d.heading = [];
+  }
+  return found;
+}
+
+// Printed page number (the bare number at the top or bottom edge of the page), if there is one
+function findPageLabel(items, pageView) {
+  const H = pageView[3];
+  // A bare number near the top or bottom edge, alone on its line
+  const c = items.find((it) => it.str && /^\d{1,4}$/.test(it.str.trim()) && (it.transform[5] < 50 || it.transform[5] > H - 50) &&
+    !items.some((o) => o !== it && o.str && o.str.trim() && Math.abs(o.transform[5] - it.transform[5]) < 1.5));
+  return c ? c.str.trim() : null;
+}
+
+// Small drawn shapes on the page (used to spot side-to-move markers that are drawn, not typed)
+async function pageShapes(page) {
+  const ops = await page.getOperatorList();
+  const O = pdfjsLib.OPS;
+  const out = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+    m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+  const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  let pending = null;
+  const FILL = new Set([O.fill, O.eoFill, O.fillStroke, O.eoFillStroke, O.closeFillStroke, O.closeEOFillStroke]);
+  const STROKE = new Set([O.stroke, O.closeStroke]);
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const fn = ops.fnArray[i], args = ops.argsArray[i];
+    if (fn === O.save) stack.push(ctm);
+    else if (fn === O.restore) ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+    else if (fn === O.transform) ctm = mul(ctm, args);
+    else if (fn === O.paintFormXObjectBegin) { stack.push(ctm); if (args && args[0]) ctm = mul(ctm, args[0]); }
+    else if (fn === O.paintFormXObjectEnd) ctm = stack.pop() || [1, 0, 0, 1, 0, 0];
+    else if (fn === O.constructPath) {
+      const mm = args[2];
+      if (mm && mm.length === 4 && isFinite(mm[0])) {
+        const pts = [apply(ctm, mm[0], mm[2]), apply(ctm, mm[1], mm[3])]; // minMax is [minX, maxX, minY, maxY]
+        pending = { x0: Math.min(pts[0][0], pts[1][0]), x1: Math.max(pts[0][0], pts[1][0]), y0: Math.min(pts[0][1], pts[1][1]), y1: Math.max(pts[0][1], pts[1][1]) };
+      }
+    } else if (pending && (FILL.has(fn) || STROKE.has(fn))) {
+      out.push({ ...pending, filled: FILL.has(fn) });
+      pending = null;
+    } else if (fn === O.endPath) pending = null;
+  }
+  return out;
+}
+
+async function pageDiagrams(n, page) {
+  if (D.cache.has(n)) return D.cache.get(n);
+  const tc = await pageText(n);
+  let shapes = null;
+  if (FONT_MAPS.some((m) => m.marker === "shape") && tc.items.some((it) => it.str && it.str.length === 8)) {
+    try { shapes = await pageShapes(page); } catch (e) { console.warn("Shape scan failed", e); }
+  }
+  const diags = findDiagrams(tc.items, page.view, shapes);
+  const label = findPageLabel(tc.items, page.view);
+  const res = diags.map((d, i) => ({ ...d, pdfPage: n, pageLabel: label, index: i }));
+  D.cache.set(n, res);
+  return res;
+}
+
+async function addDiagramOverlays(n, page, vp, el) {
+  let diags;
+  try { diags = await pageDiagrams(n, page); } catch (err) { console.warn("Diagram scan failed on page", n, err); return; }
+  el.querySelectorAll(".diag").forEach((x) => x.remove());
+  for (const d of diags) {
+    const [ax, ay, bx, by] = vp.convertToViewportRectangle(d.rect);
+    const box = document.createElement("div");
+    box.className = "diag";
+    const pad = 4;
+    box.style.left = Math.min(ax, bx) - pad + "px";
+    box.style.top = Math.min(ay, by) - pad + "px";
+    box.style.width = Math.abs(bx - ax) + pad * 2 + "px";
+    box.style.height = Math.abs(by - ay) + pad * 2 + "px";
+    box.title = "Load this position" + (d.exercise ? " (exercise " + d.exercise + ")" : "");
+    box.dataset.key = n + ":" + d.index;
+    if (D.active === box.dataset.key) box.classList.add("active");
+    box.onclick = () => loadPosition(makeRecord(d));
+    el.appendChild(box);
+  }
+}
+
+/* A position record holds everything a later export (e.g. one Obsidian note per position) needs. */
+function makeRecord(d) {
+  const fen = d.board + " " + d.turn + " - - 0 1";
+  return {
+    id: (R.fileName || "book") + "#p" + d.pdfPage + "-" + d.index,
+    fen,
+    sideToMove: d.turn === "b" ? "black" : "white",
+    sideToMoveFromBook: d.turnKnown,
+    book: R.bookTitle || (R.fileName || "").replace(/\.pdf$/i, ""),
+    fileName: R.fileName || null,
+    pdfPage: d.pdfPage,
+    bookPage: d.pageLabel,
+    exercise: d.exercise,
+    caption: d.caption,     // e.g. the hint printed under the diagram
+    heading: d.heading,     // e.g. players and event above a game diagram
+    tags: d.caption ? d.caption.split(/[\/+,]/).map((t) => t.trim()).filter(Boolean) : [],
+    notes: "",
+    source: "diagram-font:" + d.map.name,
+    loadedAt: new Date().toISOString(),
+    _key: d.pdfPage + ":" + d.index,
+  };
+}
+
+function escapeHtml(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+function describe(rec) {
+  const bits = [];
+  if (rec.exercise) bits.push("Exercise " + rec.exercise);
+  bits.push("page " + (rec.bookPage || rec.pdfPage));
+  return bits.join(" · ");
+}
+
+function loadPosition(rec, fromRecent) {
+  loadFen(rec.fen);
+  D.current = rec;
+  L.moves = []; L.idx = -1;
+  $("msg").textContent = "";
+  D.active = rec._key;
+  document.querySelectorAll(".page .diag").forEach((x) => x.classList.toggle("active", x.dataset.key === rec._key));
+  let html = "<strong>" + escapeHtml(describe(rec)) + "</strong>";
+  if (rec.heading && rec.heading.length) html += "<br>" + rec.heading.map(escapeHtml).join("<br>");
+  if (rec.caption) html += '<br><span class="k">Hint:</span> ' + escapeHtml(rec.caption);
+  html += '<br><span class="k">Diagram: ' + (rec.sideToMove === "black" ? "Black" : "White") + " to move" +
+    (rec.sideToMoveFromBook ? "" : " (not shown in the book, so please check)") + "</span>";
+  $("source").innerHTML = html;
+  if (!fromRecent) {
+    D.recent = [rec, ...D.recent.filter((r) => r.id !== rec.id)].slice(0, 50);
+    renderRecent();
+  }
+}
+
+function renderRecent() {
+  const ul = $("recent"); ul.innerHTML = "";
+  for (const r of D.recent) {
+    const li = document.createElement("li");
+    li.textContent = describe(r) + (r.caption ? " · " + r.caption : "");
+    li.onclick = () => { loadPosition(r, true); goToPage(r.pdfPage); };
+    ul.appendChild(li);
+  }
+}
+// The recent list is plain data, so it's easy to export later.
+window.chessBookReader = { positions: () => D.recent.map(({ _key, ...r }) => r) };
+/* ================= Moves in the text =================
+   Finds chess moves in the book's text (figurine or letter notation), works out which diagram they
+   belong to, and plays the line up to the clicked move. */
+const FIG = { "♔": "K", "♕": "Q", "♖": "R", "♗": "B", "♘": "N", "♙": "", "♚": "K", "♛": "Q", "♜": "R", "♝": "B", "♞": "N", "♟": "" };
+const SAN_RE = /^(?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h](?:x[a-h])?[1-8](?:=?[QRBN])?|O-O(?:-O)?)$/;
+const M = { flow: new Map(), text: new Map(), activeTok: null, line: null };
+
+async function pageText(n) {
+  if (M.text.has(n)) return M.text.get(n);
+  const page = await R.doc.getPage(n);
+  const tc = await page.getTextContent();
+  const res = { items: tc.items, styles: tc.styles, view: page.view };
+  M.text.set(n, res);
+  return res;
+}
+
+// Turn "♘xd2+!" into "Nxd2" (SAN without check marks or annotations), or null if it isn't a move
+function cleanSan(w) {
+  let s = "";
+  for (const ch of w) s += ch in FIG ? FIG[ch] : ch;
+  for (let i = 0; i < 2; i++) {
+    s = s.replace(/e\.p\.?$/, "").replace(/[!?±∓∞⩲⩱□]+$/, "").replace(/(\+[–-]|[–-]\+)$/, "").replace(/[+#]+$/, "");
+  }
+  s = s.replace(/^0-0-0$/, "O-O-O").replace(/^0-0$/, "O-O");
+  // Promotion written as "c8Q" or "c8=Q" both fine; chess.js wants "=".
+  s = s.replace(/^([a-h](?:x[a-h])?[18])=?([QRBN])$/, "$1=$2");
+  return SAN_RE.test(s.replace("=", "")) ? s : null;
+}
+
+// Build the page's reading-order "flow": diagrams, exercise headings and moves, in order.
+async function pageFlow(n) {
+  if (M.flow.has(n)) return M.flow.get(n);
+  const t = await pageText(n);
+  const page = await R.doc.getPage(n);
+  const diags = await pageDiagrams(n, page);
+  const diagAt = new Map(diags.map((d) => [d.firstIdx, d]));
+  const diagItems = new Set();
+  diags.forEach((d) => d.itemIdx.forEach((i) => diagItems.add(i)));
+  const sizes = t.items.filter((it) => it.str && it.str.trim()).map((it) => Math.hypot(it.transform[2], it.transform[3]));
+  const body = sizes.sort((a, b) => a - b)[Math.floor(sizes.length / 2)] || 10;
+  const H = t.view[3];
+  const flow = [];
+  let lastPly = null, inRun = false, pendingNum = null;
+  const stack = [], vars = [];
+  let varId = 0;
+  t.items.forEach((it, idx) => {
+    if (diagAt.has(idx)) { flow.push({ kind: "diagram", diag: diagAt.get(idx) }); lastPly = null; inRun = false; }
+    if (diagItems.has(idx) || !it.str) return;
+    const size = Math.hypot(it.transform[2], it.transform[3]);
+    const y = it.transform[5];
+    if (/^\d{1,4}$/.test(it.str.trim()) && size > body * 1.25 && y > 50 && y < H - 50) {
+      flow.push({ kind: "exercise", no: +it.str.trim() }); lastPly = null; inRun = false; return;
+    }
+    const re = /\S+/g; let m;
+    while ((m = re.exec(it.str))) {
+      let word = m[0], start = m.index;
+      while (/^[(\[]/.test(word)) { stack.push(lastPly); vars.push(n + "." + (++varId)); word = word.slice(1); start++; }
+      let closes = 0;
+      while (/[)\]]$/.test(word)) { closes++; word = word.slice(0, -1); }
+      let core = word.replace(/[,;:]+$/, "");
+      if (/\.$/.test(core) && !/\d\.$|\.\.$/.test(core)) core = core.slice(0, -1); // sentence full stop
+      const end = start + core.length;
+      let num = core.match(/^(\d{1,3})(\.\.\.|…|\.)(.*)$/);
+      if (num && num[3] === "") { pendingNum = { n: +num[1], black: num[2] !== "." }; inRun = true; }
+      else {
+        let ply = null, san = null, ms = start;
+        if (num) {
+          san = cleanSan(num[3]);
+          if (san) { ply = (+num[1] - 1) * 2 + (num[2] !== "." ? 1 : 0); ms = start + num[1].length + num[2].length; }
+        } else {
+          const s = cleanSan(core);
+          if (s && pendingNum) { san = s; ply = (pendingNum.n - 1) * 2 + (pendingNum.black ? 1 : 0); }
+          else if (s && inRun && lastPly !== null) { san = s; ply = lastPly + 1; }
+        }
+        pendingNum = null;
+        if (san) {
+          flow.push({ kind: "move", san, ply, page: n, idx, start, end, text: core, path: vars.join("/") });
+          lastPly = ply; inRun = true;
+        } else if (core) {
+          inRun = false; // ordinary words end a run of moves
+        }
+      }
+      for (let i = 0; i < closes; i++) { if (stack.length) lastPly = stack.pop(); vars.pop(); }
+    }
+  });
+  flow.forEach((f, i) => { f.page = n; f.pos = i; });
+  M.flow.set(n, flow);
+  return flow;
+}
+
+// Find the diagram for an exercise number anywhere in the book
+async function exerciseDiagram(no) {
+  for (let n = 1; n <= R.doc.numPages; n++) {
+    const page = await R.doc.getPage(n);
+    const ds = await pageDiagrams(n, page);
+    const d = ds.find((x) => x.exercise === no);
+    if (d) return d;
+  }
+  return null;
+}
+
+const plyText = (ply, san, force) => (ply % 2 === 0 ? (ply / 2 + 1) + "." : (force ? Math.floor(ply / 2) + 1 + "..." : "")) + san;
+
+// Is move c visible from move t? (c is not inside a bracketed variation that t is outside of)
+function inScope(c, t) { return !c.path || c.path === t.path || t.path.startsWith(c.path + "/"); }
+
+// Work out the line leading to `tok` and the diagram it starts from
+async function resolveLine(tok) {
+  // Walk back through the text (this page, then earlier pages), collecting the diagrams/exercises passed on the way
+  const bases = [];
+  const before = [];
+  let seg = [];
+  outer:
+  for (let n = tok.page; n >= Math.max(1, tok.page - 8); n--) {
+    const flow = await pageFlow(n);
+    const upto = n === tok.page ? tok.pos : flow.length;
+    for (let i = upto - 1; i >= 0; i--) {
+      const f = flow[i];
+      if (f.kind === "move") { before.unshift(f); seg.push(f); continue; }
+      bases.push({ base: f, before: before.slice(), seg });
+      seg = [];
+      // Solutions: a move never belongs to an earlier exercise
+      if (f.kind === "exercise" || bases.length >= 4) break outer;
+    }
+  }
+  // Try each diagram passed on the way back; prefer the longest legal line, then the nearest diagram.
+  // A diagram whose own text starts later in the game than this move is a poor match.
+  let best = null, bestScore = -Infinity;
+  for (const b of bases) {
+    const segPlies = b.seg.filter((f) => f.ply !== null);
+    const home = segPlies.length ? segPlies[segPlies.length - 1].ply : null; // first move after the diagram
+    const diag = b.base.kind === "diagram" ? b.base.diag : await exerciseDiagram(b.base.no);
+    if (!diag) continue;
+    const res = tryFrom(diag, b.before, tok);
+    if (!res) continue;
+    const score = res.moves.length - (home !== null && tok.ply < home ? 1000 : 0);
+    if (score > bestScore) { best = res; bestScore = score; }
+  }
+  return best;
+}
+
+function tryFrom(diag, before, tok) {
+  const cands = before.filter((f) => f.ply !== null && inScope(f, tok));
+  // Possible starting plies: moves by the side to move in the diagram (either side if the book doesn't say)
+  const starts = [...new Set([...cands, tok].map((f) => f.ply))]
+    .filter((p) => p <= tok.ply && (!diag.turnKnown || p % 2 === (diag.turn === "b" ? 1 : 0)))
+    .sort((a, b) => a - b);
+  for (const pB of starts) {
+    const turn = pB % 2 ? "b" : "w";
+    const fen0 = diag.board + " " + turn + " " + castlingFor(diag.board) + " - 0 " + (Math.floor(pB / 2) + 1);
+    let tries = 0;
+    // Pick, for each earlier ply, the latest preceding move with that ply (backtracking if a line turns out illegal)
+    function* chains(p, beforePos) {
+      if (p < pB) { yield []; return; }
+      const opts = cands.filter((c) => c.ply === p && order(c) < beforePos).sort((a, b) => order(b) - order(a)).slice(0, 4);
+      for (const o of opts) for (const rest of chains(p - 1, order(o))) yield [...rest, o];
+    }
+    for (const chain of chains(tok.ply - 1, order(tok))) {
+      if (++tries > 200) break;
+      let game;
+      try { game = new Chess(fen0); } catch (e) { break; }
+      const played = [];
+      let ok = true;
+      for (const t of [...chain, tok]) {
+        try { played.push(game.move(t.san, { strict: false })); } catch (e) { ok = false; break; }
+      }
+      if (ok) return { diag, fen0, startPly: pB, moves: played, tokens: [...chain, tok], game };
+    }
+  }
+  return null;
+}
+function order(f) { return f.page * 100000 + f.pos; }
+
+function castlingFor(board) {
+  const rows = board.split("/").map((r) => r.replace(/\d/g, (d) => ".".repeat(+d)));
+  const at = (sq) => rows[8 - +sq[1]]["abcdefgh".indexOf(sq[0])];
+  let c = "";
+  if (at("e1") === "K") { if (at("h1") === "R") c += "K"; if (at("a1") === "R") c += "Q"; }
+  if (at("e8") === "k") { if (at("h8") === "r") c += "k"; if (at("a8") === "r") c += "q"; }
+  return c || "-";
+}
+
+function note(text, ok) {
+  const m = $("msg");
+  m.style.color = ok ? "var(--accent)" : "";
+  m.textContent = text;
+}
+
+async function playToken(tok, el) {
+  document.querySelectorAll(".page .mv.active").forEach((x) => x.classList.remove("active"));
+  if (el) el.classList.add("active");
+  let res = null;
+  try { res = await resolveLine(tok); }
+  catch (err) { console.error(err); note("Error while following " + tok.text + ": " + (err && err.message || err)); }
+  try {
+    if (res) {
+      const rec = makeRecord(res.diag);
+      if (D.active !== rec._key || !D.current) loadPosition(rec);
+      applyLine(res);
+      showLine(D.current, res);
+      return;
+    }
+    // No book diagram to follow: use whatever is on the board now as the starting position,
+    // so lines can also be followed from a position you set up yourself.
+    const pseudo = { board: boardFen(), turn: B.turn, turnKnown: false, pseudo: true };
+    const before = (await pageFlow(tok.page)).filter((f) => f.kind === "move" && f.pos < tok.pos);
+    const fromBoard = tryFrom(pseudo, before, tok) || tryFrom({ ...pseudo, turnKnown: true }, [], tok);
+    if (fromBoard) {
+      applyLine(fromBoard);
+      if (D.current) showLine(D.current, fromBoard);
+      note("Played from the position on the board (I couldn't find this move's diagram in the book).", true);
+      return;
+    }
+    if (await isBeforeDiagram(tok)) { note(tok.text + " was played before the diagram position (it's how the game got there), so it can't be shown from the diagram."); return; }
+    note("Couldn't play " + tok.text + ". I couldn't find its diagram, and it isn't legal in the position on the board. " +
+         "Load or set up the right position first, then click the move again.");
+  } catch (err) {
+    console.error(err);
+    note("Error while playing " + tok.text + ": " + (err && err.message || err));
+  }
+}
+
+// Was this move played before the diagram it sits under? (e.g. "After the previous moves 11...Nxd4 12.Nxd4 Qxd4")
+async function isBeforeDiagram(tok) {
+  const flow = await pageFlow(tok.page);
+  for (let i = tok.pos + 1; i < flow.length && i < tok.pos + 30; i++) {
+    const f = flow[i];
+    if (f.kind !== "move") break;
+    if (f.ply === null || f.ply <= tok.ply) continue;
+    const r = await resolveLine(f);
+    if (r) return r.startPly > tok.ply;
+  }
+  return false;
+}
+
+function applyLine(res) {
+  const last = res.moves[res.moves.length - 1];
+  B.turn = res.game.turn();
+  cg.set({ fen: res.game.fen().split(" ")[0], lastMove: [last.from, last.to] });
+  refresh();
+}
+
+// The line being shown: start position, the moves, and which one the board is on (-1 = the diagram)
+const L = { fen0: null, startPly: 0, moves: [], idx: -1 };
+
+// Show the line under the position card, and keep it on the record (ready for a PGN export later)
+function showLine(rec, res) {
+  const parts = res.moves.map((m, i) => plyText(res.startPly + i, m.san, i === 0));
+  if (rec) {
+    rec.line = { startFen: res.fen0, moves: res.moves.map((m) => m.san), startPly: res.startPly };
+    rec.pgn = '[FEN "' + res.fen0 + '"]\n[SetUp "1"]\n\n' + parts.join(" ") + " *";
+  }
+  L.fen0 = res.fen0; L.startPly = res.startPly; L.moves = res.moves.map((m) => m.san); L.idx = L.moves.length - 1;
+  renderLine();
+}
+
+function renderLine() {
+  let el = document.getElementById("lineView");
+  if (!el) { el = document.createElement("div"); el.id = "lineView"; $("source").appendChild(el); }
+  if (!L.moves.length) { el.innerHTML = ""; return; }
+  const btn = (to, label, title) => '<button class="step" data-to="' + to + '" title="' + title + '">' + label + "</button>";
+  let html = '<div class="steps">' + btn(-1, "⏮", "Back to the diagram (↑)") + btn(L.idx - 1, "◀", "Previous move (←)") +
+    btn(L.idx + 1, "▶", "Next move (→)") + btn(L.moves.length - 1, "⏭", "End of the line (↓)") + "</div>";
+  html += '<span class="k">Line:</span> ';
+  html += L.moves.map((san, i) => '<span class="lm' + (i === L.idx ? " on" : "") + '" data-to="' + i + '">' +
+    escapeHtml(plyText(L.startPly + i, san, i === 0)) + "</span>").join(" ");
+  el.innerHTML = html;
+  el.querySelectorAll("[data-to]").forEach((x) => x.onclick = () => stepTo(+x.dataset.to));
+}
+
+function stepTo(i) {
+  if (!L.moves.length) return;
+  i = Math.max(-1, Math.min(L.moves.length - 1, i));
+  const g = new Chess(L.fen0);
+  let last = null;
+  for (let k = 0; k <= i; k++) last = g.move(L.moves[k], { strict: false });
+  L.idx = i;
+  B.turn = g.turn();
+  cg.set({ fen: g.fen().split(" ")[0], lastMove: last ? [last.from, last.to] : undefined });
+  refresh();
+  renderLine();
+}
+
+function addMoveOverlays(n, vp, el) {
+  return pageFlow(n).then((flow) => {
+    const t = M.text.get(n);
+    el.querySelectorAll(".mv").forEach((x) => x.remove());
+    const ctx = (addMoveOverlays.c = addMoveOverlays.c || document.createElement("canvas").getContext("2d"));
+    for (const f of flow) {
+      if (f.kind !== "move") continue;
+      const it = t.items[f.idx];
+      const size = Math.hypot(it.transform[2], it.transform[3]);
+      const fam = (t.styles[it.fontName] && t.styles[it.fontName].fontFamily) || "serif";
+      ctx.font = "100px " + fam;
+      const full = ctx.measureText(it.str).width || 1;
+      const k = it.width / full;
+      const x0 = it.transform[4] + ctx.measureText(it.str.slice(0, f.start)).width * k;
+      const x1 = it.transform[4] + ctx.measureText(it.str.slice(0, f.end)).width * k;
+      const y = it.transform[5];
+      const [ax, ay, bx, by] = vp.convertToViewportRectangle([x0, y - size * 0.25, x1, y + size * 0.85]);
+      const s = document.createElement("span");
+      s.className = "mv";
+      s.style.left = Math.min(ax, bx) + "px"; s.style.top = Math.min(ay, by) + "px";
+      s.style.width = Math.abs(bx - ax) + "px"; s.style.height = Math.abs(by - ay) + "px";
+      s.title = "Play " + f.text;
+      s.dataset.key = n + ":" + f.pos;
+      if (M.activeTok === s.dataset.key) s.classList.add("active");
+      s.onclick = () => { M.activeTok = s.dataset.key; playToken(f, s); };
+      el.appendChild(s);
+    }
+  }).catch((err) => console.warn("Move scan failed on page", n, err));
+}
+
+/* ================= Board (Lichess's chessground) ================= */
+const START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const ROLE = { k: "king", q: "queen", r: "rook", b: "bishop", n: "knight", p: "pawn" };
+const LETTER = { king: "k", queen: "q", rook: "r", bishop: "b", knight: "n", pawn: "p" };
+const B = { turn: "w", tool: null }; // tool: null = move pieces, "x" = eraser, or a FEN letter
+
+const cg = Chessground($("board"), {
+  fen: START.split(" ")[0],
+  orientation: "white",
+  coordinates: true,
+  animation: { enabled: true, duration: 150 },
+  highlight: { lastMove: true, check: true },
+  movable: { free: false, color: "white", showDests: true, events: { after: (orig, dest) => onUserMove(orig, dest) } },
+  premovable: { enabled: false },
+  draggable: { enabled: true, showGhost: true, deleteOnDropOff: false },
+  selectable: { enabled: true },
+  drawable: { enabled: true },
+  events: { change: () => { if (P.mode === "edit") refresh(); } }, // in play mode, moves are handled by onUserMove
+});
+
+// Board part of the FEN, read from chessground
+function boardFen() { return cg.getFen(); }
+function pieceAt(key) {
+  const p = cg.state.pieces.get(key);
+  if (!p) return null;
+  const l = LETTER[p.role];
+  return p.color === "white" ? l.toUpperCase() : l;
+}
+
+function castling() {
+  let c = "";
+  if (pieceAt("e1") === "K") { if (pieceAt("h1") === "R") c += "K"; if (pieceAt("a1") === "R") c += "Q"; }
+  if (pieceAt("e8") === "k") { if (pieceAt("h8") === "r") c += "k"; if (pieceAt("a8") === "r") c += "q"; }
+  return c || "-";
+}
+function toFen() { return boardFen() + " " + B.turn + " " + castling() + " - 0 1"; }
+
+function refresh() {
+  document.querySelectorAll("#stm button").forEach((b) => b.classList.toggle("on", b.dataset.c === B.turn));
+  if (document.activeElement !== $("fen")) { $("fen").value = toFen(); $("fen").classList.remove("bad"); }
+  if (typeof lichessUrl === "function") $("analyse").href = lichessUrl();
+  syncPlay();
+}
+
+/* ---------- Play mode: legal moves only ---------- */
+const P = { mode: "play", fen: null, game: null };
+
+function syncPlay() {
+  if (P.mode === "edit") {
+    cg.set({ movable: { free: true, color: "both", dests: undefined }, draggable: { deleteOnDropOff: true }, check: false });
+    P.game = null;
+    engineShow(null, "Editing");
+    return;
+  }
+  const fen = toFen();
+  let g = null;
+  try { g = new Chess(fen); } catch (e) { g = null; }
+  P.fen = fen; P.game = g;
+  if (!g) {
+    cg.set({ movable: { free: false, color: undefined, dests: new Map() }, draggable: { deleteOnDropOff: false }, check: false });
+    engineShow(null, "Not a legal position");
+    return;
+  }
+  const dests = new Map();
+  for (const m of g.moves({ verbose: true })) {
+    if (!dests.has(m.from)) dests.set(m.from, []);
+    dests.get(m.from).push(m.to);
+  }
+  const color = g.turn() === "w" ? "white" : "black";
+  cg.set({ turnColor: color, check: g.inCheck() ? color : false,
+    movable: { free: false, color, dests }, draggable: { deleteOnDropOff: false } });
+  if (g.isCheckmate()) engineShow(null, "Checkmate");
+  else if (g.isStalemate()) engineShow(null, "Stalemate");
+  else if (g.isInsufficientMaterial()) engineShow(null, "Draw");
+  else analyse(fen);
+}
+
+function onUserMove(orig, dest) {
+  const g = P.game; if (!g) return;
+  $("msg").textContent = "";
+  const piece = g.get(orig);
+  const finish = (promotion) => {
+    let mv;
+    try { mv = g.move({ from: orig, to: dest, promotion }); } catch (e) { refresh(); return; }
+    extendLine(P.fen, mv.san);
+  };
+  if (piece && piece.type === "p" && (dest[1] === "8" || dest[1] === "1")) askPromotion(piece.color, finish);
+  else finish(undefined);
+}
+
+function askPromotion(color, done) {
+  const box = $("promo"); box.innerHTML = "";
+  for (const r of ["q", "r", "b", "n"]) {
+    const b = document.createElement("button");
+    b.innerHTML = '<div class="cg-wrap"><piece class="' + (color === "w" ? "white" : "black") + " " + ROLE[r] + '"></piece></div>';
+    b.onclick = (e) => { e.stopPropagation(); box.hidden = true; done(r); };
+    box.appendChild(b);
+  }
+  box.onclick = () => { box.hidden = true; refresh(); stepTo(L.idx); }; // clicking outside cancels
+  box.hidden = false;
+}
+
+function plyOfFen(fen) {
+  const p = fen.split(" ");
+  return (Math.max(1, +p[5] || 1) - 1) * 2 + (p[1] === "b" ? 1 : 0);
+}
+
+// A move played on the board continues the line (or starts a new branch from the current move)
+function extendLine(fenBefore, san) {
+  if (!L.fen0) {
+    L.fen0 = fenBefore; L.startPly = plyOfFen(fenBefore); L.moves = []; L.idx = -1;
+  }
+  if (L.moves[L.idx + 1] === san) L.idx++;
+  else { L.moves = L.moves.slice(0, L.idx + 1); L.moves.push(san); L.idx = L.moves.length - 1; }
+  if (D.current) {
+    D.current.line = { startFen: L.fen0, moves: L.moves.slice(), startPly: L.startPly };
+    D.current.pgn = '[FEN "' + L.fen0 + '"]\n[SetUp "1"]\n\n' +
+      L.moves.map((m, i) => plyText(L.startPly + i, m, i === 0)).join(" ") + " *";
+  }
+  stepTo(L.idx);
+}
+
+function setMode(mode) {
+  P.mode = mode;
+  $("editTools").hidden = mode !== "edit";
+  $("editBtn").classList.toggle("on", mode === "edit");
+  $("editBtn").textContent = mode === "edit" ? "✓ Done editing" : "✎ Edit position";
+  if (mode === "edit") { cg.set({ lastMove: undefined }); }
+  else {
+    setTool(null);
+    // The hand-made position is a fresh start: forget the old line
+    L.fen0 = null; L.moves = []; L.idx = -1; if (typeof renderLine === "function") renderLine();
+  }
+  refresh();
+  if (mode === "play" && !P.game) note("That position isn't legal yet (check both kings are on the board, and the side not to move isn't in check). Press Edit position to fix it.");
+}
+$("editBtn").onclick = () => setMode(P.mode === "edit" ? "play" : "edit");
+
+/* ---------- Engine: Stockfish 19 lite (WASM), embedded and run in a background worker ---------- */
+const E = { on: false, worker: null, ready: false, searching: false, pending: null, cur: null, done: null };
+
+function engineInit() {
+  if (E.worker) return;
+  const prefix = 'const __bytes = Uint8Array.from(atob(__b64), function (c) { return c.charCodeAt(0); });\n' +
+    'const __fetch = self.fetch;\n' +
+    'self.fetch = function (u, o) { if (String(u).indexOf(".wasm") > -1) return Promise.resolve(new Response(__bytes, { headers: { "Content-Type": "application/wasm" } })); return __fetch.apply(self, arguments); };\n';
+  const blob = new Blob(['const __b64 = "', $("sfWasm").textContent.trim(), '";\n', prefix, $("sfJs").textContent], { type: "text/javascript" });
+  try { E.worker = new Worker(URL.createObjectURL(blob) + "#stockfish.wasm"); }
+  catch (err) { engineShow(null, "Engine couldn't start: " + err.message); return; }
+  E.worker.onmessage = (e) => engineLine(String(e.data));
+  E.worker.onerror = (e) => engineShow(null, "Engine error: " + (e.message || e));
+  engineShow(null, "Starting engine…");
+  E.worker.postMessage("uci");
+}
+
+function analyse(fen) {
+  if (!E.on) return;
+  if (!E.worker) engineInit();
+  if (fen === E.cur && (E.searching || E.done === fen)) return;
+  if (!E.ready || E.searching) {
+    E.pending = fen;
+    if (E.ready && E.searching) E.worker.postMessage("stop");
+    return;
+  }
+  E.cur = fen; E.searching = true; E.done = null;
+  $("pv").textContent = "";
+  E.worker.postMessage("position fen " + fen);
+  E.worker.postMessage("go depth 30");
+}
+
+function engineLine(line) {
+  if (line === "uciok") { E.worker.postMessage("setoption name MultiPV value 1"); E.worker.postMessage("isready"); return; }
+  if (line === "readyok") { E.ready = true; engineShow(null, "Thinking…"); if (E.pending) { const f = E.pending; E.pending = null; analyse(f); } return; }
+  if (line.startsWith("bestmove")) {
+    E.searching = false;
+    if (E.pending) { const f = E.pending; E.pending = null; analyse(f); }
+    else E.done = E.cur;
+    return;
+  }
+  if (!line.startsWith("info") || line.indexOf(" pv ") < 0 || E.pending || !E.on) return;
+  const depth = (line.match(/ depth (\d+)/) || [])[1];
+  const cp = line.match(/ score cp (-?\d+)/), mate = line.match(/ score mate (-?\d+)/);
+  const pv = line.split(" pv ")[1].trim().split(/\s+/);
+  const black = E.cur.split(" ")[1] === "b";
+  let score;
+  if (mate) { const m = +mate[1] * (black ? -1 : 1); score = (m > 0 ? "#" : "#-") + Math.abs(m); }
+  else if (cp) { const v = (+cp[1] * (black ? -1 : 1)) / 100; score = (v > 0 ? "+" : "") + v.toFixed(2); }
+  // Turn the engine's line into readable moves
+  let sans = [];
+  try {
+    const g = new Chess(E.cur);
+    let ply = plyOfFen(E.cur);
+    for (const u of pv.slice(0, 12)) {
+      const m = g.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+      sans.push(plyText(ply, m.san, sans.length === 0)); ply++;
+    }
+  } catch (e) {}
+  engineShow(score, "depth " + depth, sans.join(" "));
+  const best = pv[0];
+  if (best) cg.setAutoShapes([{ orig: best.slice(0, 2), dest: best.slice(2, 4), brush: "paleBlue" }]);
+}
+
+function engineShow(score, info, pv) {
+  $("engine").classList.toggle("on", E.on);
+  if (!E.on) { $("evalScore").textContent = "Engine"; $("evalInfo").textContent = "Stockfish, off"; $("pv").textContent = ""; cg.setAutoShapes([]); return; }
+  $("evalScore").textContent = score || "…";
+  $("evalInfo").textContent = info || "";
+  $("pv").textContent = pv || "";
+  if (!score) cg.setAutoShapes([]);
+}
+
+$("engineOn").onchange = (e) => {
+  E.on = e.target.checked;
+  if (!E.on) { if (E.worker && E.searching) { E.pending = null; E.worker.postMessage("stop"); } E.done = null; E.cur = null; }
+  engineShow(null, E.on ? "Thinking…" : "");
+  refresh();
+};
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.metaKey || e.ctrlKey) return;
+  if (e.key === "e" || e.key === "E") { $("engineOn").checked = !$("engineOn").checked; $("engineOn").onchange({ target: $("engineOn") }); }
+});
+
+function loadFen(fen) {
+  const parts = fen.trim().split(/\s+/);
+  const rows = (parts[0] || "").split("/");
+  if (rows.length !== 8) return false;
+  for (const row of rows) {
+    let n = 0;
+    for (const ch of row) {
+      if (/[1-8]/.test(ch)) n += +ch;
+      else if (/[kqrbnpKQRBNP]/.test(ch)) n++;
+      else return false;
+    }
+    if (n !== 8) return false;
+  }
+  B.turn = parts[1] === "b" ? "b" : "w";
+  cg.set({ fen: parts[0], lastMove: undefined });
+  cg.selectSquare(null);
+  if (typeof L !== "undefined") { L.fen0 = null; L.moves = []; L.idx = -1; }
+  if (P.mode === "edit") setMode("play"); else refresh();
+  return true;
+}
+
+/* Palette: Lichess-editor style. Press a piece to pick it (and drag it straight onto the board),
+   then click squares to drop more of it. "Move" goes back to moving pieces around. */
+(function buildPalette() {
+  const pal = $("palette");
+  const items = ["move", "K", "Q", "R", "B", "N", "P", "x", "k", "q", "r", "b", "n", "p"];
+  for (const t of items) {
+    const b = document.createElement("button");
+    b.dataset.t = t;
+    if (t === "move") { b.className = "tool"; b.textContent = "Move"; b.title = "Move pieces around"; }
+    else if (t === "x") { b.className = "tool"; b.textContent = "Eraser"; b.title = "Click squares to empty them"; }
+    else {
+      const color = t === t.toUpperCase() ? "white" : "black";
+      b.innerHTML = '<div class="cg-wrap"><piece class="' + color + " " + ROLE[t.toLowerCase()] + '"></piece></div>';
+      b.title = (color === "white" ? "White " : "Black ") + ROLE[t.toLowerCase()];
+      b.addEventListener("mousedown", (e) => startSpareDrag(t, e));
+      b.addEventListener("touchstart", (e) => startSpareDrag(t, e), { passive: false });
+    }
+    b.addEventListener("click", () => setTool(t === "move" ? null : t));
+    pal.appendChild(b);
+  }
+  setTool(null);
+})();
+
+function setTool(t) {
+  B.tool = t;
+  document.querySelectorAll("#palette button").forEach((x) =>
+    x.classList.toggle("on", (x.dataset.t === "move" && t === null) || x.dataset.t === t));
+  $("boardwrap").classList.toggle("tool", t !== null);
+  cg.set({ draggable: { enabled: t === null }, selectable: { enabled: t === null } });
+}
+
+function startSpareDrag(t, e) {
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+  setTool(t);
+  cg.dragNewPiece({ color: t === t.toUpperCase() ? "white" : "black", role: ROLE[t.toLowerCase()] }, e, true);
+}
+
+// With a palette piece or the eraser picked, clicking a square places/removes instead of moving.
+function onBoardPress(e) {
+  if (B.tool === null) return;
+  if (e.button !== undefined && e.button !== 0) return;   // keep right-click for drawing arrows
+  const pt = e.touches ? e.touches[0] : e;
+  const key = cg.getKeyAtDomPos([pt.clientX, pt.clientY]);
+  if (!key) return;
+  e.stopPropagation(); e.preventDefault();
+  const current = pieceAt(key);
+  if (B.tool === "x" || current === B.tool) cg.setPieces(new Map([[key, undefined]]));
+  else cg.setPieces(new Map([[key, { color: B.tool === B.tool.toUpperCase() ? "white" : "black", role: ROLE[B.tool.toLowerCase()] }]]));
+  refresh();
+}
+// The panel above the board changes height (position card, engine line), which moves the board without
+// a resize or scroll; make chessground re-measure the board before it handles each press.
+const freshBounds = () => { try { cg.state.dom.bounds.clear(); } catch (e) {} };
+$("board").addEventListener("mousedown", freshBounds, true);
+$("board").addEventListener("touchstart", freshBounds, { capture: true, passive: true });
+$("board").addEventListener("mousedown", onBoardPress, true);
+$("board").addEventListener("touchstart", onBoardPress, { capture: true, passive: false });
+
+document.querySelectorAll("#stm button").forEach((b) => b.onclick = () => { B.turn = b.dataset.c; refresh(); });
+$("flip").onclick = () => cg.toggleOrientation();
+$("clear").onclick = () => { cg.set({ fen: "8/8/8/8/8/8/8/8" }); refresh(); };
+$("start").onclick = () => { cg.set({ fen: START.split(" ")[0] }); B.turn = "w"; refresh(); };
+$("copyFen").onclick = async () => {
+  try { await navigator.clipboard.writeText(toFen()); $("msg").style.color = "var(--accent)"; $("msg").textContent = "FEN copied."; }
+  catch { $("fen").select(); document.execCommand("copy"); }
+};
+$("fen").addEventListener("input", (e) => {
+  const ok = loadFen(e.target.value);
+  e.target.classList.toggle("bad", !ok && e.target.value.trim() !== "");
+});
+$("fen").addEventListener("blur", () => { $("fen").value = toFen(); $("fen").classList.remove("bad"); });
+
+// Keep the board crisp when the panel is resized
+new ResizeObserver(() => cg.redrawAll()).observe($("boardwrap"));
+
+function problems() {
+  const ps = [...cg.state.pieces.entries()];
+  const count = (color, role) => ps.filter(([, p]) => p.color === color && p.role === role).length;
+  const out = [];
+  if (count("white", "king") !== 1) out.push("White needs exactly one king.");
+  if (count("black", "king") !== 1) out.push("Black needs exactly one king.");
+  if (ps.some(([k, p]) => p.role === "pawn" && (k[1] === "1" || k[1] === "8"))) out.push("Pawns can't stand on the first or last rank.");
+  return out;
+}
+
+function lichessUrl() { return "https://lichess.org/analysis/standard/" + toFen().replace(/ /g, "_"); }
+$("analyse").onclick = (e) => {
+  const bad = problems();
+  if (bad.length) { e.preventDefault(); $("msg").style.color = ""; $("msg").textContent = bad.join(" "); return; }
+  const url = lichessUrl();
+  $("analyse").href = url;
+  // Try a window placed beside this one; if pop-ups aren't allowed (e.g. in the hosted version), the link opens normally.
+  let win = null;
+  try {
+    const w = Math.round(Math.min(900, screen.availWidth * 0.45));
+    const left = Math.max(0, (window.screenX || 0) + window.outerWidth - w);
+    win = window.open(url, "lichessAnalysis",
+      "popup=yes,width=" + w + ",height=" + Math.round(screen.availHeight * 0.9) + ",left=" + left + ",top=" + (window.screenY || 0));
+  } catch (err) { win = null; }
+  if (win) { e.preventDefault(); try { win.focus(); } catch (err) {} }
+};
+loadFen(START);
+</script>
+</body>
+</html>

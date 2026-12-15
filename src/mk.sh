@@ -1,0 +1,2 @@
+L=/tmp/vend/x/package/legacy/build; A=/tmp/vend/cgproj/node_modules/chessground/assets; S=/tmp/vend/sf/package/bin
+python3 -I /tmp/cbr/tools/build.py /tmp/cbr/src/app.html $L/pdf.min.js $L/pdf.worker.min.js /tmp/vend/cgproj/cg.min.js /tmp/vend/cgproj/chess.min.js $S/stockfish-19-lite-single.js $S/stockfish-19-lite-single.wasm "/tmp/cbr/build/Chess Book Reader.html" $A/chessground.base.css $A/chessground.brown.css $A/chessground.cburnett.css
