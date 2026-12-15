@@ -72,6 +72,10 @@
   #lineView .lm { cursor: pointer; padding: 1px 3px; border-radius: 3px; white-space: nowrap; }
   #lineView .lm:hover { background: #e8e2d4; }
   #lineView .lm.on { background: var(--sel); }
+  #lineView .moves { line-height: 1.8; }
+  #lineView .var { color: #6b5f45; }
+  #lineView .var .lm { font-size: 11.5px; padding: 1px 1px; }
+  #msg { flex: none; }
   .page .diag.active { outline-color: #e0a800; background: rgba(255,213,74,.15); }
   #source { font-size: 13px; line-height: 1.4; padding: 8px 10px; background: #f6f3ec; border-radius: 6px; }
   #source:empty { display: none; }
@@ -355,11 +359,11 @@ document.addEventListener("drop", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
   // Arrow keys step through the current line of moves; PageUp/PageDown turn pages
-  const line = typeof L !== "undefined" && L.moves.length;
-  if (e.key === "ArrowRight" && line) { stepTo(L.idx + 1); e.preventDefault(); return; }
-  if (e.key === "ArrowLeft" && line) { stepTo(L.idx - 1); e.preventDefault(); return; }
-  if (e.key === "ArrowUp" && line) { stepTo(-1); e.preventDefault(); return; }
-  if (e.key === "ArrowDown" && line) { stepTo(L.moves.length - 1); e.preventDefault(); return; }
+  const line = typeof T !== "undefined" && T.root && T.root.children.length;
+  if (e.key === "ArrowRight" && line) { stepFwd(); e.preventDefault(); return; }
+  if (e.key === "ArrowLeft" && line) { stepBack(); e.preventDefault(); return; }
+  if (e.key === "ArrowUp" && line) { stepStart(); e.preventDefault(); return; }
+  if (e.key === "ArrowDown" && line) { stepEnd(); e.preventDefault(); return; }
   if (e.key === "PageDown" || e.key === "ArrowRight") { goToPage(currentPage() + 1); e.preventDefault(); }
   if (e.key === "PageUp" || e.key === "ArrowLeft") { goToPage(currentPage() - 1); e.preventDefault(); }
 });
@@ -632,7 +636,6 @@ function describe(rec) {
 function loadPosition(rec, fromRecent) {
   loadFen(rec.fen);
   D.current = rec;
-  L.moves = []; L.idx = -1;
   $("msg").textContent = "";
   D.active = rec._key;
   document.querySelectorAll(".page .diag").forEach((x) => x.classList.toggle("active", x.dataset.key === rec._key));
@@ -642,6 +645,9 @@ function loadPosition(rec, fromRecent) {
   html += '<br><span class="k">Diagram: ' + (rec.sideToMove === "black" ? "Black" : "White") + " to move" +
     (rec.sideToMoveFromBook ? "" : " (not shown in the book, so please check)") + "</span>";
   $("source").innerHTML = html;
+  // Bring back any variations played from this diagram before
+  if (treeLoad(rec.id, rec.fen)) note("Your earlier moves from this diagram are below (use → to replay them).", true);
+  renderTree();
   if (!fromRecent) {
     D.recent = [rec, ...D.recent.filter((r) => r.id !== rec.id)].slice(0, 50);
     renderRecent();
@@ -857,8 +863,7 @@ async function playToken(tok, el) {
     if (res) {
       const rec = makeRecord(res.diag);
       if (D.active !== rec._key || !D.current) loadPosition(rec);
-      applyLine(res);
-      showLine(D.current, res);
+      goTo(treeAddLine(res.fen0, res.moves.map((m) => m.san), D.current ? D.current.id : null));
       return;
     }
     // No book diagram to follow: use whatever is on the board now as the starting position,
@@ -867,8 +872,9 @@ async function playToken(tok, el) {
     const before = (await pageFlow(tok.page)).filter((f) => f.kind === "move" && f.pos < tok.pos);
     const fromBoard = tryFrom(pseudo, before, tok) || tryFrom({ ...pseudo, turnKnown: true }, [], tok);
     if (fromBoard) {
-      applyLine(fromBoard);
-      if (D.current) showLine(D.current, fromBoard);
+      const base = T.root && T.cur ? T.cur : null;
+      if (base && sameStart(base.fen, fromBoard.fen0)) { let n = base; for (const m of fromBoard.moves) n = treeAdd(n, m.san); treeSave(); goTo(n); }
+      else goTo(treeAddLine(fromBoard.fen0, fromBoard.moves.map((m) => m.san), D.current ? D.current.id : null));
       note("Played from the position on the board (I couldn't find this move's diagram in the book).", true);
       return;
     }
@@ -894,52 +900,145 @@ async function isBeforeDiagram(tok) {
   return false;
 }
 
-function applyLine(res) {
-  const last = res.moves[res.moves.length - 1];
-  B.turn = res.game.turn();
-  cg.set({ fen: res.game.fen().split(" ")[0], lastMove: [last.from, last.to] });
+/* ================= Move tree =================
+   Every move played or clicked from a position is kept: the first move from a position is its main line,
+   others become side variations (like Lichess's analysis board). Saved per diagram in this browser. */
+const T = { root: null, cur: null, key: null, nextId: 1, byId: new Map() };
+
+function tNode(parent, san, fen, from, to) {
+  const n = { id: T.nextId++, parent, san, fen, from, to, children: [] };
+  T.byId.set(n.id, n);
+  return n;
+}
+function treeReset(fen0, key) {
+  T.nextId = 1; T.byId = new Map();
+  T.root = fen0 ? tNode(null, null, fen0) : null;
+  T.cur = T.root; T.key = key || null;
+}
+const sameStart = (a, b) => a && b && a.split(" ").slice(0, 2).join(" ") === b.split(" ").slice(0, 2).join(" ");
+function plyOf(n) { let d = 0; while (n.parent) { d++; n = n.parent; } return plyOfFen(T.root.fen) + d - 1; }
+
+// Add a move from node `at` (reusing an existing branch with the same move)
+function treeAdd(at, san) {
+  const ex = at.children.find((c) => c.san === san);
+  if (ex) return ex;
+  const g = new Chess(at.fen);
+  const m = g.move(san, { strict: false });
+  const n = tNode(at, m.san, g.fen(), m.from, m.to);
+  at.children.push(n);
+  return n;
+}
+
+// Merge a whole line (from a book click) into the tree; returns its last node
+function treeAddLine(fen0, sans, key) {
+  if (!T.root || !sameStart(T.root.fen, fen0)) treeReset(fen0, key);
+  else T.root.fen = fen0; // the book line knows the real move numbers
+  let n = T.root;
+  for (const s of sans) n = treeAdd(n, s);
+  treeSave();
+  return n;
+}
+
+function goTo(n) {
+  if (!n) return;
+  T.cur = n;
+  B.turn = n.fen.split(" ")[1];
+  cg.set({ fen: n.fen.split(" ")[0], lastMove: n.from ? [n.from, n.to] : undefined });
   refresh();
+  renderTree();
 }
 
-// The line being shown: start position, the moves, and which one the board is on (-1 = the diagram)
-const L = { fen0: null, startPly: 0, moves: [], idx: -1 };
+// A move played on the board: follow an existing branch or add a new variation
+function extendLine(fenBefore, san) {
+  if (!T.root || !T.cur) treeReset(fenBefore, D.current ? D.current.id : null);
+  goTo(treeAdd(T.cur, san));
+  treeSave();
+}
 
-// Show the line under the position card, and keep it on the record (ready for a PGN export later)
-function showLine(rec, res) {
-  const parts = res.moves.map((m, i) => plyText(res.startPly + i, m.san, i === 0));
-  if (rec) {
-    rec.line = { startFen: res.fen0, moves: res.moves.map((m) => m.san), startPly: res.startPly };
-    rec.pgn = '[FEN "' + res.fen0 + '"]\n[SetUp "1"]\n\n' + parts.join(" ") + " *";
+function stepBack() { if (T.cur && T.cur.parent) goTo(T.cur.parent); }
+function stepFwd() { if (T.cur && T.cur.children[0]) goTo(T.cur.children[0]); }
+function stepStart() { if (T.root) goTo(T.root); }
+function stepEnd() { let n = T.cur; if (!n) return; while (n.children[0]) n = n.children[0]; goTo(n); }
+
+// PGN-style move text with variations in brackets; html=true makes each move clickable
+function moveText(html) {
+  if (!T.root || !T.root.children.length) return "";
+  const out = [];
+  const mv = (n, forceNum) => {
+    const ply = plyOf(n);
+    const num = ply % 2 === 0 ? (ply / 2 + 1) + "." : (forceNum ? Math.floor(ply / 2) + 1 + "..." : "");
+    const t = num + n.san;
+    return html ? '<span class="lm' + (n === T.cur ? " on" : "") + '" data-id="' + n.id + '">' + escapeHtml(t) + "</span>" : t;
+  };
+  // Walk a line from move n; a move's alternatives (its later siblings) are printed in brackets right after it
+  const open = html ? '<span class="var">(' : "(", close = html ? ")</span>" : ")";
+  function walk(n, forceNum) {
+    while (n) {
+      out.push(mv(n, forceNum)); forceNum = false;
+      const sibs = n.parent.children;
+      if (sibs[0] === n && sibs.length > 1) {
+        for (const alt of sibs.slice(1)) { out.push(open); walk(alt, true); out.push(close); }
+        forceNum = true;
+      }
+      n = n.children[0];
+    }
   }
-  L.fen0 = res.fen0; L.startPly = res.startPly; L.moves = res.moves.map((m) => m.san); L.idx = L.moves.length - 1;
-  renderLine();
+  walk(T.root.children[0], true);
+  return out.join(" ").replace(/\( /g, "(").replace(/ \)/g, ")").replace(/\(<\/span> /g, "(").replace(/ <span class="var">\)/g, ")");
 }
 
-function renderLine() {
+function treePgn() {
+  if (!T.root) return "";
+  return '[FEN "' + T.root.fen + '"]\n[SetUp "1"]\n\n' + moveText(false) + " *";
+}
+
+function renderTree() {
   let el = document.getElementById("lineView");
   if (!el) { el = document.createElement("div"); el.id = "lineView"; $("source").appendChild(el); }
-  if (!L.moves.length) { el.innerHTML = ""; return; }
-  const btn = (to, label, title) => '<button class="step" data-to="' + to + '" title="' + title + '">' + label + "</button>";
-  let html = '<div class="steps">' + btn(-1, "⏮", "Back to the diagram (↑)") + btn(L.idx - 1, "◀", "Previous move (←)") +
-    btn(L.idx + 1, "▶", "Next move (→)") + btn(L.moves.length - 1, "⏭", "End of the line (↓)") + "</div>";
-  html += '<span class="k">Line:</span> ';
-  html += L.moves.map((san, i) => '<span class="lm' + (i === L.idx ? " on" : "") + '" data-to="' + i + '">' +
-    escapeHtml(plyText(L.startPly + i, san, i === 0)) + "</span>").join(" ");
-  el.innerHTML = html;
-  el.querySelectorAll("[data-to]").forEach((x) => x.onclick = () => stepTo(+x.dataset.to));
+  if (!T.root || !T.root.children.length) { el.innerHTML = ""; return; }
+  const btn = (act, label, title) => '<button class="step" data-act="' + act + '" title="' + title + '">' + label + "</button>";
+  el.innerHTML = '<div class="steps">' + btn("start", "⏮", "Back to the start position (↑)") + btn("back", "◀", "Previous move (←)") +
+    btn("fwd", "▶", "Next move (→)") + btn("end", "⏭", "End of this line (↓)") +
+    '<button class="step" data-act="copy" title="Copy all moves and variations as PGN">Copy PGN</button>' +
+    '<button class="step" data-act="del" title="Delete this move and everything after it">Delete move</button></div>' +
+    '<div class="moves">' + moveText(true) + "</div>";
+  el.querySelectorAll("[data-id]").forEach((x) => x.onclick = () => goTo(T.byId.get(+x.dataset.id)));
+  el.querySelectorAll("[data-act]").forEach((x) => x.onclick = () => {
+    const a = x.dataset.act;
+    if (a === "start") stepStart(); else if (a === "back") stepBack(); else if (a === "fwd") stepFwd(); else if (a === "end") stepEnd();
+    else if (a === "del") deleteCurrent();
+    else if (a === "copy") {
+      const t = treePgn();
+      (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => note("PGN copied, with all variations.", true))
+        .catch(() => { $("fen").value = t; note("Couldn't copy automatically; the PGN is in the FEN box, so copy it from there."); });
+    }
+  });
 }
 
-function stepTo(i) {
-  if (!L.moves.length) return;
-  i = Math.max(-1, Math.min(L.moves.length - 1, i));
-  const g = new Chess(L.fen0);
-  let last = null;
-  for (let k = 0; k <= i; k++) last = g.move(L.moves[k], { strict: false });
-  L.idx = i;
-  B.turn = g.turn();
-  cg.set({ fen: g.fen().split(" ")[0], lastMove: last ? [last.from, last.to] : undefined });
-  refresh();
-  renderLine();
+function deleteCurrent() {
+  const n = T.cur; if (!n || !n.parent) return;
+  n.parent.children = n.parent.children.filter((c) => c !== n);
+  goTo(n.parent);
+  treeSave();
+}
+
+// Save / restore this diagram's tree in the browser, and keep it on the position record (for a later vault export)
+function treeSave() {
+  if (D.current && T.root) { D.current.pgn = treePgn(); D.current.line = null; }
+  if (!T.key || !T.root) return;
+  const ser = (n) => [n.san, n.children.map(ser)];
+  try { localStorage.setItem("cbr.tree." + T.key, JSON.stringify({ fen0: T.root.fen, tree: T.root.children.map(ser) })); } catch (e) {}
+}
+function treeLoad(key, fen) {
+  treeReset(fen, key);
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem("cbr.tree." + key) || "null"); } catch (e) {}
+  if (!data || !sameStart(data.fen0, fen)) return false;
+  T.root.fen = data.fen0;
+  const build = (at, [san, kids]) => { try { const n = treeAdd(at, san); kids.forEach((k) => build(n, k)); } catch (e) {} };
+  data.tree.forEach((t) => build(T.root, t));
+  if (D.current) D.current.pgn = treePgn();
+  return T.root.children.length > 0;
 }
 
 function addMoveOverlays(n, vp, el) {
@@ -1072,28 +1171,19 @@ function askPromotion(color, done) {
     b.onclick = (e) => { e.stopPropagation(); box.hidden = true; done(r); };
     box.appendChild(b);
   }
-  box.onclick = () => { box.hidden = true; refresh(); stepTo(L.idx); }; // clicking outside cancels
+  box.onclick = () => { box.hidden = true; setBoard(P.fen); }; // clicking outside cancels
   box.hidden = false;
+}
+
+function setBoard(fen) {
+  B.turn = fen.split(" ")[1] === "b" ? "b" : "w";
+  cg.set({ fen: fen.split(" ")[0] });
+  refresh();
 }
 
 function plyOfFen(fen) {
   const p = fen.split(" ");
   return (Math.max(1, +p[5] || 1) - 1) * 2 + (p[1] === "b" ? 1 : 0);
-}
-
-// A move played on the board continues the line (or starts a new branch from the current move)
-function extendLine(fenBefore, san) {
-  if (!L.fen0) {
-    L.fen0 = fenBefore; L.startPly = plyOfFen(fenBefore); L.moves = []; L.idx = -1;
-  }
-  if (L.moves[L.idx + 1] === san) L.idx++;
-  else { L.moves = L.moves.slice(0, L.idx + 1); L.moves.push(san); L.idx = L.moves.length - 1; }
-  if (D.current) {
-    D.current.line = { startFen: L.fen0, moves: L.moves.slice(), startPly: L.startPly };
-    D.current.pgn = '[FEN "' + L.fen0 + '"]\n[SetUp "1"]\n\n' +
-      L.moves.map((m, i) => plyText(L.startPly + i, m, i === 0)).join(" ") + " *";
-  }
-  stepTo(L.idx);
 }
 
 function setMode(mode) {
@@ -1105,7 +1195,7 @@ function setMode(mode) {
   else {
     setTool(null);
     // The hand-made position is a fresh start: forget the old line
-    L.fen0 = null; L.moves = []; L.idx = -1; if (typeof renderLine === "function") renderLine();
+    treeReset(null); renderTree();
   }
   refresh();
   if (mode === "play" && !P.game) note("That position isn't legal yet (check both kings are on the board, and the side not to move isn't in check). Press Edit position to fix it.");
@@ -1234,7 +1324,7 @@ function loadFen(fen) {
   B.turn = parts[1] === "b" ? "b" : "w";
   cg.set({ fen: parts[0], lastMove: undefined });
   cg.selectSquare(null);
-  if (typeof L !== "undefined") { L.fen0 = null; L.moves = []; L.idx = -1; }
+  if (typeof T !== "undefined") treeReset(null);
   if (P.mode === "edit") setMode("play"); else refresh();
   return true;
 }
